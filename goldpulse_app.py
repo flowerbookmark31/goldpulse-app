@@ -137,6 +137,19 @@ CUSTOM_CSS = f"""
         border-radius: 16px;
     }}
     div[data-testid="stMetricLabel"] {{ color:{GRAY_TEXT}; }}
+
+    /* --- Paksa label widget, caption, & teks markdown default tetap gelap & terbaca,
+       apa pun preferensi tema terang/gelap di browser/sistem operasi pengguna.
+       Diterapkan di level kontainer saja (bukan ke setiap span/label di dalamnya),
+       supaya tidak menimpa warna aksen yang sengaja kita atur sendiri (pill, dsb). --- */
+    .stApp {{ color: {BLACK} !important; }}
+    [data-testid="stWidgetLabel"] {{ color: {BLACK} !important; }}
+    [data-testid="stCaptionContainer"] {{ color: {BLACK} !important; }}
+    [data-testid="stMarkdownContainer"] {{ color: {BLACK} !important; }}
+    /* sidebar tetap putih (selector lebih spesifik, jadi menang di area sidebar) */
+    section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] {{ color: {WHITE} !important; }}
+    section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] {{ color: {WHITE} !important; }}
+    section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] {{ color: {WHITE} !important; }}
     .stButton>button {{
         background-color: {BLACK}; color:{WHITE}; border-radius:10px;
         border: 1px solid {BLACK}; font-weight:600; padding: 8px 18px;
