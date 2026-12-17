@@ -649,22 +649,25 @@ def page_modeling(df):
 # PAGE 5 — PERBANDINGAN MODEL
 # ==========================================================================
 def recommend_model(results):
-    """Skor sederhana: ranking AIC + ranking RMSE + bonus jika lolos Ljung-Box (residual white noise)."""
+    """Setiap model diberi peringkat pada AIC, BIC, MAE, dan RMSE (peringkat lebih kecil
+    untuk nilai yang lebih kecil). Skor = rata-rata keempat peringkat, ditambah penalti +2
+    jika p-value uji Ljung-Box <= 0,05. Model dengan skor terendah dipilih sebagai terbaik."""
     names = list(results.keys())
     aic_rank = pd.Series({n: results[n]["aic"] for n in names}).rank()
+    bic_rank = pd.Series({n: results[n]["bic"] for n in names}).rank()
+    mae_rank = pd.Series({n: results[n]["mae"] for n in names}).rank()
     rmse_rank = pd.Series({n: results[n]["rmse"] for n in names}).rank()
-    bonus = {}
+    penalty = {}
     for n in names:
         resid = results[n].get("resid")
+        p_val = None
         if resid is not None and len(resid) > 15:
             try:
                 _, p_val = ljung_box_test(pd.Series(resid).dropna(), lags=10)
-                bonus[n] = -0.5 if p_val > 0.05 else 0.0
             except Exception:
-                bonus[n] = 0.0
-        else:
-            bonus[n] = 0.0
-    score = aic_rank + rmse_rank + pd.Series(bonus)
+                p_val = None
+        penalty[n] = 2.0 if (p_val is not None and p_val <= 0.05) else 0.0
+    score = (aic_rank + bic_rank + mae_rank + rmse_rank) / 4 + pd.Series(penalty)
     return score.sort_values().index[0]
 
 def page_model_comparison():
@@ -1040,32 +1043,147 @@ def page_scenario_comparison():
 # PAGE 10 — PANDUAN PENGGUNAAN
 # ==========================================================================
 def page_guide():
-    page_header("Panduan Penggunaan", "Ringkasan singkat cara menggunakan aplikasi GoldPulse", icon="📘")
-    st.markdown("""
-1. **Menjalankan program** — pastikan seluruh pustaka pada `requirements.txt` sudah terpasang, lalu jalankan
-   `streamlit run goldpulse_app.py` dari terminal pada folder yang sama dengan `dataset_proyek.xlsx`.
-2. **Membaca data** — halaman *Data Harga Emas* otomatis membaca sheet **GoldPulse** dan menampilkan
-   jumlah observasi, periode, serta statistik dasar.
-3. **Melihat harga & return** — gunakan halaman *Analisis Harga* untuk melihat tren dan halaman
-   *Analisis Return* untuk melihat rₜ = log(Pₜ/Pₜ₋₁) beserta statistiknya.
-4. **Memilih model** — pada halaman *Pemodelan*, atur proporsi data training, pilih metode
-   Exponential Smoothing (SES/Holt/ETS), atur ordo ARIMA (p,d,q), dan aktifkan SARIMA bila diperlukan,
-   lalu tekan tombol **Jalankan / Perbarui Semua Model**.
-5. **Membaca AIC & BIC** — nilai yang **lebih rendah** menunjukkan model yang relatif lebih baik dalam
-   menyeimbangkan kecocokan (*goodness of fit*) dengan kompleksitas model.
-6. **Membaca MAE & RMSE** — keduanya mengukur rata-rata kesalahan peramalan pada data testing dalam satuan
-   harga (ribu Rp/gram); semakin **kecil** nilainya, semakin akurat model tersebut pada data di luar sampel.
-7. **Membaca grafik volatilitas** — ACF yang menjulang di atas garis batas pada rₜ² atau |rₜ| serta uji
-   Ljung-Box dengan p-value < 0.05 mengindikasikan *volatility clustering*.
-8. **Memilih model terbaik** — buka halaman *Perbandingan Model*: model dengan AIC/BIC rendah, MAE/RMSE
-   rendah, dan residual yang relatif *white noise* ditandai sebagai model yang direkomendasikan.
-9. **Melakukan peramalan** — pada halaman *Peramalan*, pilih model dan horizon (7/14/30 hari), lalu tekan
-   **Buat Peramalan** untuk melihat tabel dan grafik hasil ramalan.
-10. **Memasukkan parameter simulasi** — pada halaman *Simulator*, atur jumlah observasi, harga awal, tren,
-    rata-rata return, volatilitas, musiman, price shock, dan model volatilitas (Konstan/GARCH), lalu tekan
-    **Generate Data**. Simpan hasilnya sebagai Skenario 1/2.
-11. **Membandingkan skenario** — buka halaman *Perbandingan Skenario* untuk melihat grafik dan tabel
-    ringkasan dua skenario yang telah disimpan secara berdampingan.
+    page_header("Panduan Penggunaan", "Panduan lengkap penggunaan aplikasi GoldPulse", icon="📘")
+    st.caption("Klik tiap bagian di bawah ini untuk membuka detailnya.")
+
+    with st.expander("I. Cara menjalankan program", expanded=True):
+        st.markdown("""
+Buka tautan berikut:
+
+**https://goldpulse-app-adwproject.streamlit.app/**
+""")
+
+    with st.expander("II. Cara membaca data pada sheet GoldPulse"):
+        st.markdown("""
+1. Siapkan file **.xlsx** dengan struktur data pada sheet yang dinamakan **"GoldPulse"** sebagai berikut:
+
+| Tanggal | Harga Emas (RibuRp per Gram) |
+|---|---|
+| 2025-01-01 | ... |
+| 2025-01-02 | ... |
+| ... | ... |
+| 2026-12-31 | ... |
+
+2. Unggah file **.xlsx** tersebut pada ujung kiri bawah aplikasi (panel **Sumber Data**).
+
+Aplikasi akan membaca `dataset_proyek.xlsx` jika tidak ada file yang diunggah.
+""")
+
+    with st.expander("III. Cara melihat harga dan return"):
+        st.markdown("""
+- Tekan dan buka halaman **"Data Harga Emas"** untuk melihat ringkasan dari data.
+- Tekan dan buka halaman **"Analisis Harga"** untuk melihat tren, periode naik/turun, dan perubahan
+  fluktuasi harga. Anda dapat memilih **Jendela rata-rata bergerak (hari)** untuk identifikasi tren.
+- Tekan dan buka halaman **"Analisis Return"** untuk melihat ringkasan mengenai return.
+""")
+
+    with st.expander("IV. Cara memilih model"):
+        st.markdown("""
+1. Tekan dan buka halaman **"Pemodelan"** dan pilih proporsi data training.
+2. Pada bagian **"Grup Model A"**, pengguna dapat memilih model **SES**, **Holt**, dan **ETS**.
+3. Pada bagian **"Grup Model B"**, pengguna dapat memilih untuk menjalankan model **ARIMA** dengan
+   ordo yang dipilih, lalu centang **"Jalankan ARIMA dengan ordo di atas"**.
+4. Pada bagian **"Grup Model C"**, pengguna dapat memilih untuk menjalankan model **SARIMA** dengan
+   ordo musiman dan periode musiman yang dipilih (*ordo non-musiman bernilai sama dengan ordo model
+   ARIMA yang telah dipilih*).
+5. Pada bagian bawah halaman, tekan tombol **"Jalankan / Perbarui Semua Model"** untuk menjalankan
+   model yang terpilih.
+""")
+
+    with st.expander("V. Cara membaca AIC dan BIC"):
+        st.markdown("""
+Tekan dan buka halaman **"Perbandingan Model"** untuk melihat nilai AIC dan BIC dari model yang
+telah dipilih.
+
+**AIC (*Akaike Information Criterion*)** dan **BIC (*Bayesian Information Criterion*)** mengukur
+kecocokan model dan memberi penalti pada kerumitan model. AIC memberi penalti berdasarkan jumlah
+parameter, sedangkan BIC memberi penalti berdasarkan jumlah parameter dan banyak observasi.
+
+Secara umum, model dengan AIC atau BIC yang **lebih kecil** merupakan model yang lebih baik.
+""")
+
+    with st.expander("VI. Cara membaca MAE, RMSE, dan MAPE"):
+        st.markdown("""
+Tekan dan buka halaman **"Perbandingan Model"** untuk melihat nilai MAE, RMSE, dan MAPE dari model
+yang telah dipilih.
+
+- **MAE (*Mean Absolute Error*)** adalah rata-rata selisih absolut nilai aktual dan prediksi.
+- **RMSE (*Root Mean Squared Error*)** adalah akar dari rata-rata kuadrat selisih nilai aktual
+  dan prediksi.
+- **MAPE (*Mean Absolute Percentage Error*)** adalah rata-rata selisih absolut nilai aktual dan
+  prediksi yang dinyatakan dalam persen dari nilai aktual.
+
+Model dengan nilai MAE, RMSE, atau MAPE yang **lebih rendah** merupakan model yang lebih akurat
+dalam memprediksi data *testing*.
+""")
+
+    with st.expander("VII. Cara membaca grafik volatilitas"):
+        st.markdown("""
+Tekan dan buka halaman **"Analisis Volatilitas"** untuk melihat grafik-grafik volatilitas. Pilih
+ukuran fluktuasi yang diinginkan.
+
+Return (rₜ) menyatakan nilai logaritmik dari perbandingan harga emas hari ke-t terhadap hari
+sebelumnya.
+
+Pada grafik return (rₜ), fluktuasi yang besar dalam suatu periode menunjukkan perubahan harga emas
+yang besar (volatil) di sekitar periode tersebut.
+
+Pada grafik return kuadrat atau absolut (rₜ² atau |rₜ|), periode dengan rata-rata nilai yang tinggi
+menunjukkan perubahan harga emas yang besar (volatil) di sekitar periode tersebut. Kedua grafik
+tersebut menghilangkan arah perubahan harga sehingga volatilitas lebih mudah untuk dilihat.
+
+Grafik ACF dari rₜ² atau |rₜ| menunjukkan korelasi return kuadrat atau absolut dengan selisih hari
+(*lag*) tertentu. Grafik ACF yang positif dan meluruh dengan lambat mengindikasikan ***volatility
+clustering***, yaitu periode dengan fluktuasi besar cenderung diikuti oleh periode dengan
+fluktuasi besar, dan periode tenang cenderung diikuti oleh periode yang relatif tenang.
+""")
+
+    with st.expander("VIII. Cara memilih model terbaik"):
+        st.markdown("""
+Tekan dan buka halaman **"Perbandingan Model"** untuk melihat model terbaik.
+
+Uji **Ljung-Box** dilakukan untuk memeriksa autokorelasi pada residual model. Nilai *p-value* yang
+kecil mengindikasikan bahwa residual masih mempunyai autokorelasi.
+
+Model terbaik dipilih dari model dengan nilai AIC, BIC, MAE, dan RMSE yang relatif lebih kecil dan
+tidak terindikasi memiliki autokorelasi pada residualnya (*p-value* > 0,05 pada uji Ljung-Box).
+
+Aplikasi memilih model terbaik dengan cara memberi peringkat pada setiap model terhadap ukuran AIC,
+BIC, MAE, dan RMSE. Untuk setiap ukuran, model diberikan peringkat yang lebih kecil jika nilai
+ukuran tersebut lebih kecil. Setiap model diberikan skor dari rata-rata keempat peringkat dengan
+penalti (penambahan 2 pada skor) jika *p-value* uji Ljung-Box ≤ 0,05. Kemudian model dengan skor
+terendah akan dipilih sebagai model terbaik.
+""")
+
+    with st.expander("IX. Cara melakukan peramalan"):
+        st.markdown("""
+1. Tekan dan buka halaman **"Peramalan"**.
+2. Pilih model yang digunakan untuk peramalan.
+3. Pilih horizon peramalan.
+4. Tekan tombol **"Buat Peramalan"** untuk melihat hasil peramalan.
+""")
+
+    with st.expander("X. Cara memasukkan parameter simulasi"):
+        st.markdown("""
+1. Tekan dan buka halaman **"Simulator"**.
+2. Tetapkan jumlah observasi dan harga yang diinginkan. Gunakan *random seed* dan parameter yang
+   sama agar hasil simulasi dapat direproduksi.
+3. Tetapkan tipe tren, lalu besar kemiringannya dengan **"Slope tren"**.
+4. Tetapkan rata-rata return dan jenis volatilitas dasarnya.
+5. Aktifkan pola musiman lalu pilih periode musiman dan amplitudo musiman. *(Opsional)*
+6. Aktifkan lonjakan harga lalu pilih periode kejadian dan perubahan harga untuk lonjakan tersebut.
+   *(Opsional)*
+7. Aktifkan periode volatilitas tinggi, lalu pilih periode mulai, durasi, dan pengali volatilitas
+   (besaran volatilitas) untuk periode volatilitas tinggi. *(Opsional)*
+8. Tekan tombol **"Generate Data"** untuk membangkitkan hasil simulasi.
+""")
+
+    with st.expander("XI. Cara membandingkan skenario"):
+        st.markdown("""
+1. Pada halaman **"Simulator"**, masukkan parameter simulasi, bangkitkan hasil simulasi, lalu
+   simpan sebagai skenario 1. Lakukan hal serupa untuk skenario 2 yang akan dibandingkan.
+2. Tekan dan buka halaman **"Perbandingan Skenario"** untuk melihat perbandingan skenario yang
+   telah dipilih.
 """)
 
 # ==========================================================================
