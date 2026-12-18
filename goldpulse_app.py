@@ -660,56 +660,52 @@ def model_group(name):
         return "ARIMA"
     return "Lainnya"
 
-def _norm_rank_within_group(values: dict, group_of):
-    """Peringkat (lebih kecil nilai = lebih baik) dihitung TERPISAH per kelompok,
-    lalu dinormalisasi ke skala 0 (terbaik di kelompoknya) - 1 (terburuk di
-    kelompoknya), supaya bisa digabung lintas kelompok secara adil. Kelompok
-    yang cuma berisi 1 model diberi nilai netral 0,5 (tidak ada pembanding)."""
+def _rank_within_group(values: dict, group_of):
+    """Peringkat bilangan asli (1, 2, 3, ...) dihitung TERPISAH per kelompok
+    (1 = AIC/BIC terkecil/terbaik di kelompoknya), bukan dinormalisasi — supaya
+    AIC/BIC hanya dibandingkan sesama kelompok model (mis. ARIMA vs ARIMA lain,
+    bukan ARIMA langsung vs SES), karena cara menghitung AIC/BIC bisa berbeda
+    antar jenis model. Dasi (nilai sama persis) diberi peringkat yang sama
+    (method='min'), bukan pecahan."""
     names = list(values.keys())
     groups = {}
     for n in names:
         groups.setdefault(group_of(n), []).append(n)
     out = {}
     for members in groups.values():
-        if len(members) == 1:
-            out[members[0]] = 0.5
-            continue
-        r = pd.Series({m: values[m] for m in members}).rank()
+        r = pd.Series({m: values[m] for m in members}).rank(method="min")
         for m in members:
-            out[m] = (r[m] - 1) / (len(members) - 1)
+            out[m] = r[m]
     return pd.Series(out)
 
-def _norm_rank_global(values: dict):
-    """Peringkat dihitung lintas SEMUA model (dipakai utk MAE/RMSE, karena
-    satuan & data testing-nya sama sehingga memang bisa dibandingkan langsung
-    antar jenis model), dinormalisasi ke skala 0 (terbaik) - 1 (terburuk)."""
-    s = pd.Series(values)
-    n = len(s)
-    if n <= 1:
-        return pd.Series({k: 0.5 for k in values})
-    r = s.rank()
-    return (r - 1) / (n - 1)
+def _rank_global(values: dict):
+    """Peringkat bilangan asli (1, 2, 3, ...) dihitung lintas SEMUA model
+    (dipakai utk MAE/RMSE, karena satuan & data testing-nya sama sehingga
+    memang bisa dibandingkan langsung antar jenis model)."""
+    return pd.Series(values).rank(method="min")
 
 def compute_model_scores(results):
-    """Skor gabungan tiap model (0 = terbaik, makin besar makin buruk):
-      - AIC & BIC, bobot 0,2 masing-masing — diperingkat HANYA sesama kelompok
-        model (Exponential Smoothing / ARIMA / SARIMA dinilai terpisah).
-      - MAE & RMSE, bobot 0,3 masing-masing — diperingkat lintas SEMUA model,
-        karena diukur pada data testing & satuan yang sama sehingga memang
-        bisa dibandingkan langsung antar jenis model.
-      - Penalti +1,0 jika residual model terindikasi masih berautokorelasi
-        (p-value uji Ljung-Box <= 0,05).
-    """
+    """Skor gabungan tiap model (semakin KECIL semakin baik):
+        Skor = 0,2 x peringkat AIC (sesama kelompok)
+             + 0,2 x peringkat BIC (sesama kelompok)
+             + 0,3 x peringkat RMSE (lintas semua model)
+             + 0,3 x peringkat MAE  (lintas semua model)
+             + 2   (penalti, jika p-value uji Ljung-Box <= 0,05)
+    Peringkat memakai bilangan asli (1, 2, 3, ...), bukan dinormalisasi.
+    AIC & BIC diperingkat HANYA sesama kelompok model (Exponential Smoothing /
+    ARIMA / SARIMA dinilai terpisah) karena nilainya belum tentu pada skala
+    yang sama antar jenis model; MAE & RMSE diperingkat lintas SEMUA model
+    karena diukur pada data testing & satuan yang sama."""
     names = list(results.keys())
     aic_vals = {n: results[n]["aic"] for n in names}
     bic_vals = {n: results[n]["bic"] for n in names}
     mae_vals = {n: results[n]["mae"] for n in names}
     rmse_vals = {n: results[n]["rmse"] for n in names}
 
-    aic_score = _norm_rank_within_group(aic_vals, model_group)
-    bic_score = _norm_rank_within_group(bic_vals, model_group)
-    mae_score = _norm_rank_global(mae_vals)
-    rmse_score = _norm_rank_global(rmse_vals)
+    aic_rank = _rank_within_group(aic_vals, model_group)
+    bic_rank = _rank_within_group(bic_vals, model_group)
+    mae_rank = _rank_global(mae_vals)
+    rmse_rank = _rank_global(rmse_vals)
 
     penalty = {}
     for n in names:
@@ -720,15 +716,23 @@ def compute_model_scores(results):
                 _, p_val = ljung_box_test(pd.Series(resid).dropna(), lags=10)
             except Exception:
                 p_val = None
-        penalty[n] = 1.0 if (p_val is not None and p_val <= 0.05) else 0.0
+        penalty[n] = 2.0 if (p_val is not None and p_val <= 0.05) else 0.0
 
-    score = (0.2 * aic_score + 0.2 * bic_score + 0.3 * mae_score + 0.3 * rmse_score
+    score = (0.2 * aic_rank + 0.2 * bic_rank + 0.3 * rmse_rank + 0.3 * mae_rank
              + pd.Series(penalty))
     return score
 
 def recommend_model(results):
-    score = compute_model_scores(results)
-    return score.sort_values().index[0]
+    """Model dengan skor terendah menang. Skor dibulatkan 6 desimal dulu sebelum
+    dibandingkan (dua skor yang SEHARUSNYA persis sama bisa beda di urutan
+    desimal ke-16 akibat pembulatan floating-point komputer, bukan perbedaan
+    yang nyata). Kalau masih SERI setelah dibulatkan, dimenangkan oleh model
+    dengan RMSE lebih kecil, supaya hasilnya tidak bergantung pada urutan model
+    diproses (bukan pada seberapa akurat modelnya)."""
+    score = compute_model_scores(results).round(6)
+    rmse_vals = pd.Series({n: results[n]["rmse"] for n in results})
+    order = pd.DataFrame({"score": score, "rmse": rmse_vals}).sort_values(["score", "rmse"])
+    return order.index[0]
 
 def page_model_comparison():
     page_header("Perbandingan Model", "Tabel perbandingan AIC/BIC/MAE/RMSE serta diagnostik residual", icon="⚖️")
@@ -739,7 +743,7 @@ def page_model_comparison():
 
     results = st.session_state["model_results"]
     scores = compute_model_scores(results)
-    best = scores.sort_values().index[0]
+    best = recommend_model(results)
 
     rows = []
     for name, r in results.items():
@@ -761,12 +765,13 @@ def page_model_comparison():
     )
 
     st.caption(
-        "**Dasar pemilihan (Skor, 0 = terbaik):** AIC & BIC (bobot 0,2 masing-masing) diperingkat "
-        "**hanya sesama kelompok model** (Exponential Smoothing vs ARIMA vs SARIMA dinilai terpisah, "
-        "kolom **Kelompok**), karena nilai AIC/BIC antar jenis model belum tentu pada skala yang sama. "
-        "MAE & RMSE (bobot 0,3 masing-masing) diperingkat lintas **semua** model, karena diukur pada "
-        "data testing & satuan yang sama sehingga memang bisa dibandingkan langsung. Model dengan "
-        "residual yang masih berautokorelasi (uji Ljung-Box, p-value ≤ 0,05) dikenai penalti."
+        "**Dasar pemilihan (Skor, semakin kecil semakin baik):** Skor = 0,2 × peringkat AIC "
+        "+ 0,2 × peringkat BIC + 0,3 × peringkat RMSE + 0,3 × peringkat MAE, ditambah penalti "
+        "+2 jika residual masih berautokorelasi (uji Ljung-Box, p-value ≤ 0,05). Peringkat AIC & BIC "
+        "dihitung **hanya sesama kelompok model** (Exponential Smoothing vs ARIMA vs SARIMA dinilai "
+        "terpisah, kolom **Kelompok**), karena nilai AIC/BIC antar jenis model belum tentu pada skala "
+        "yang sama. Peringkat MAE & RMSE dihitung lintas **semua** model, karena diukur pada data "
+        "testing & satuan yang sama sehingga memang bisa dibandingkan langsung."
     )
 
     st.markdown("---")
